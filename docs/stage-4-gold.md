@@ -1,6 +1,6 @@
 # Stage 4: gold
 
-**Status: design, waiting for approval.** Nothing is built yet.
+**Status: approved 2026-11-25, nothing built.**
 
 **Goal:** turn each day's silver tables into the star schema of [`schema.md`](schema.md): what every bus was planned to do on that date, with routes and stops as they were that day, kept forever.
 
@@ -8,7 +8,7 @@
 
 Gold is the last part of `gtfs_build`, after silver.
 
-How to read this document: what the user decided is under "Decided". Everything marked *my call* was proposed by the assistant and can still be changed.
+How to read this document: what the user decided is under "Decided". Everything marked *my call* was proposed by the assistant. The user approved the design as a whole, which does not make those calls the user's own ideas.
 
 ## Goals
 
@@ -48,6 +48,8 @@ How to read this document: what the user decided is under "Decided". Everything 
 4. **Tolerant gate.** Up to 0.1% unmatched stop visits pass and are recorded. Above that the day fails. Stop times whose trip was rejected can't be kept, because their route and service days aren't known. They are dropped, recorded, and counted toward the same limit.
 5. **Unusual row count.** Flagged and recorded, and still published. Only an empty day fails.
 6. **Slightly wide fact.** Besides `route_id` and `stop_id` it carries `line_id`, `operator_id` and the stop's latitude and longitude, because the next stage matches GPS positions to stops. `planned_arrival` is the planned arrival at the stop.
+7. **Dropped stop times count as if they ran on D.** A dropped stop time counts in full toward the 0.1% limit, though nobody can tell which service date it belongs to.
+8. **Holidays include eves and leave out chol hamoed.** This decides the list, and so which days are left out of the row-count comparison.
 
 ## Approaches considered
 
@@ -211,7 +213,7 @@ Rebuilding D can move other periods' boundaries. It can't change which content i
 
 One row per day from 2026-11-01 to December 31 of the next year (by today's date in Israel), replaced whole on every run. Columns and types as in [`schema.md`](schema.md). `day_name` is in English.
 
-**Holidays** (*my call*) come from a CSV in git (`holiday_date,holiday_name`, with a `covered_to` date in code), filled once from a published Hebrew calendar and checked by the user. No service and no new dependency, the list can be reviewed, and it gives the same result every time. `is_holiday` is null after `covered_to`, so an expired list reads as "not known" and not as "no holiday". The first list covers through the end of 2028. It holds Rosh Hashanah (both days), Yom Kippur, the first day of Sukkot, Simchat Torah, the first and seventh days of Passover, Independence Day and Shavuot, each with its eve. A library was the alternative: it never runs out, but adds a dependency whose list can change between versions.
+**Holidays** (which days count is decided; where the list comes from is *my call*) come from a CSV in git (`holiday_date,holiday_name`, with a `covered_to` date in code), filled once from a published Hebrew calendar and checked by the user. No service and no new dependency, the list can be reviewed, and it gives the same result every time. `is_holiday` is null after `covered_to`, so an expired list reads as "not known" and not as "no holiday". The first list covers through the end of 2028. It holds Rosh Hashanah (both days), Yom Kippur, the first day of Sukkot, Simchat Torah, the first and seventh days of Passover, Independence Day and Shavuot, each with its eve, and no chol hamoed. A library was the alternative: it never runs out, but adds a dependency whose list can change between versions.
 
 ### `gate_result` and `gate_unmatched`
 
@@ -310,7 +312,7 @@ It runs on staged rows, before anything in gold changes. The day fails if any of
 
 **The share** = (kept unmatched visits + dropped stop times) ÷ (visits in the staged fact + dropped stop times).
 
-Dropped stop times come from the whole feed, because nobody can tell which of them run on D. All are counted as if they did (*my call*). So the share never understates the problem: at most 0.1% of D can be lost or unmatched. The cost is that about 120 rejected trips fail a weekday, and about 20 fail a Saturday (~0.8M visits, 38 stops a trip), even if none of them ran on that day, while silver lets up to 0.1% of trips (about 326) through. Nothing has been rejected so far, and a failed day can be rebuilt from its zip. The alternative, dividing the dropped ones by the whole feed's stop times, fails less often but could pass a Saturday missing about 1%.
+Dropped stop times come from the whole feed, because nobody can tell which of them run on D. All are counted as if they did (decided). So the share never understates the problem: at most 0.1% of D can be lost or unmatched. The cost is that about 120 rejected trips fail a weekday, and about 20 fail a Saturday (~0.8M visits, 38 stops a trip), even if none of them ran on that day, while silver lets up to 0.1% of trips (about 326) through. Nothing has been rejected so far, and a failed day can be rebuilt from its zip. The alternative, dividing the dropped ones by the whole feed's stop times, fails less often but could pass a Saturday missing about 1%.
 
 **Unusual row count** (*my call* on the numbers): compare `visits` with the median of the most recent 4 **earlier** service dates in gold `gate_result`, on the same weekday, within 56 days, not holidays. More than 20% away is `unusual`. Why 20%: two feeds' counts for the same date have differed by −8.8% to +15.1%.
 
