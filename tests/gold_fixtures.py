@@ -181,3 +181,18 @@ def rows_of(
         df = df.filter(df[column] == day)
     rows = [{k: v for k, v in r.asDict().items() if k not in drop} for r in df.collect()]
     return sorted(rows, key=lambda r: repr(sorted((k, str(v)) for k, v in r.items())))
+
+
+def run_day(spark, root: str, day: date = DAY, today: date | None = None) -> None:
+    """The five gold steps for a day whose silver is already in place. `today` defaults to day."""
+    from transit.gold.fact import stage_fact
+    from transit.gold.gate import run_gate
+    from transit.gold.publish import publish_dims, publish_fact
+    from transit.gold.snapshots import stage_dims
+
+    today = today or day
+    stage_dims(spark, root, day, NOW)
+    stage_fact(spark, root, day, NOW)
+    run_gate(spark, root, day, NOW)
+    publish_dims(spark, root, day, today)
+    publish_fact(spark, root, day, today)
