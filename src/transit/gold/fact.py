@@ -6,11 +6,16 @@ from zoneinfo import ZoneInfo
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 
-from transit.gold.common import SCHEMAS
+from transit.gold.common import (
+    SCHEMAS, STAGING, delete_day, read_day, table_exists, write_day,
+)
+from transit.lakehouse import table_path
+from transit.silver import REJECTS
 
 _ZONE = ZoneInfo("Asia/Jerusalem")
 _DAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 _FACT = "fct_planned_stop_visit"
+_SILVER = "silver"
 
 
 def service_instant(seconds: Column, day: date) -> Column:
@@ -139,3 +144,46 @@ def build_fact(
         values.get(f.name, F.col(f.name)).cast(f.dataType).alias(f.name)
         for f in SCHEMAS[_FACT]
     ])
+
+
+def stage_fact(spark, root: str, day: date, now: datetime) -> dict[str, int]:
+    """Spec step 2. Returns {"visits": fact rows written, "dropped": dropped stop times}.
+
+    "dropped" is the sum of `visits` over dropped_stop_times, not that table's row count.
+    Fails before writing anything if a silver table (except _rejects) or a staged snapshot
+    has no rows for D.
+    """
+    def silver(table: str):
+        return read_day(spark, root, _SILVER, table, day, date_column="feed_date")
+
+    stop_times, trips, calendar = silver("stop_times"), silver("trips"), silver("calendar")
+    snap_route = read_day(spark, root, STAGING, "snapshot_route", day)
+    snap_stop = read_day(spark, root, STAGING, "snapshot_stop", day)
+    if table_exists(spark, root, _SILVER, REJECTS):
+        rejects = read_day(
+            spark, root, _SILVER, REJECTS, day, required=False, date_column="feed_date"
+        )
+    else:
+        rejects = spark.createDataFrame([], "table string, row string")
+
+    delete_day(spark, root, STAGING, "gate_result", day)
+    # split_stop_times uses the joined stop times twice, and trip_ends reads them again.
+    stop_times = stop_times.persist()
+    try:
+        running, dropped = split_stop_times(stop_times, trips, calendar, day)
+        ends = trip_ends(stop_times, rejects)
+        unmatched = dropped.select(
+            F.lit(day).alias("service_date"), "reason", "missing_id", "visits",
+            F.lit(now).cast("timestamp").alias("_loaded_at"),
+        )
+        write_day(spark, unmatched, root, STAGING, "dropped_stop_times", day)
+        dropped_count = (
+            spark.read.format("delta").load(table_path(root, STAGING, "dropped_stop_times"))
+            .filter(F.col("service_date") == F.lit(day))
+            .agg(F.coalesce(F.sum("visits"), F.lit(0)).cast("long")).first()[0]
+        )
+        fact = build_fact(running, ends, snap_route, snap_stop, day, now)
+        visits = write_day(spark, fact, root, STAGING, _FACT, day)
+    finally:
+        stop_times.unpersist()
+    return {"visits": visits, "dropped": int(dropped_count)}
