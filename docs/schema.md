@@ -67,13 +67,14 @@ Today's feed: 35,164 stops, of which 1,088 are inside one of 238 stations.
 | Term | Definition |
 |---|---|
 | **Service date** | The operating day a trip belongs to. GTFS times count from the start of that day and can go past 24:00: a trip at `25:30:00` on service date Nov 3 actually runs at 01:30 on Nov 4. |
+| **Snapshot** | All routes, or all stops, of one day's feed, kept forever. The dimensions' history is computed from the snapshots. |
 | **Feed date** | The day a GTFS feed was published. Each feed covers about the next 31 service dates and nothing earlier. This pipeline builds service date *D* only from the feed of day *D*. |
 
 ### Naming rules
 
 - `*_id`: a stable identifier (`line_id`, `route_id`, `stop_id`, `station_id`, `operator_id`, `trip_id`).
 - `*_public_*`: what riders see. Useful for display, **never unique** (`line_public_number`, `stop_public_code`).
-- `*_key`: a surrogate key in the gold layer that points to one *version* of a dimension row (see SCD2 below).
+- There are no surrogate keys. A dimension version is found by its ID and a date (see SCD2 below).
 
 ---
 
@@ -82,15 +83,19 @@ Today's feed: 35,164 stops, of which 1,088 are inside one of 238 stations.
 ```mermaid
 erDiagram
     dim_date ||--o{ fct_planned_stop_visit : "service_date"
-    dim_route ||--o{ fct_planned_stop_visit : "route_key"
-    dim_stop ||--o{ fct_planned_stop_visit : "stop_key"
+    dim_route ||--o{ fct_planned_stop_visit : "route_id + date"
+    dim_stop ||--o{ fct_planned_stop_visit : "stop_id + date"
 
     fct_planned_stop_visit {
         date service_date PK "operating day, partition"
         string trip_id PK "one run of a route"
         int stop_sequence PK "position of the stop in the trip"
-        bigint route_key FK "route version valid that day"
-        bigint stop_key FK "stop version valid that day"
+        string route_id FK "with service_date"
+        string stop_id FK "with service_date"
+        string line_id "line license number (makat)"
+        string operator_id
+        double stop_lat "stop location that day"
+        double stop_lon "stop location that day"
         string trip_headsign "destination shown on the bus"
         timestamp trip_start_time "planned departure from first stop"
         timestamp planned_arrival "at this stop"
@@ -101,30 +106,29 @@ erDiagram
         boolean is_first_stop
         boolean is_last_stop
         date feed_date "lineage"
+        timestamp _loaded_at
     }
 
     dim_route {
-        bigint route_key PK "one per version"
-        string route_id "GTFS route"
+        string route_id PK "GTFS route"
         string route_direction "1, 2, or 3 = circular"
         string route_variant "0 or # = base version"
         string line_id "line license number (makat)"
         string line_public_number "e.g. 337, not unique"
         string operator_id
         string operator_name "Egged, Dan, Kavim..."
-        string mode "bus, train, light_rail..."
+        string mode "always bus for now"
         string origin_name
         string origin_city
         string destination_name
         string destination_city
-        date valid_from "SCD2"
-        date valid_to "SCD2"
+        date valid_from PK "SCD2, first day"
+        date valid_to "SCD2, last day, null = still valid"
         boolean is_current "SCD2"
     }
 
     dim_stop {
-        bigint stop_key PK "one per version"
-        string stop_id "GTFS stop"
+        string stop_id PK "GTFS stop"
         string stop_public_code "number on the sign"
         string stop_name
         string street
@@ -135,8 +139,8 @@ erDiagram
         string station_name
         string platform
         string floor
-        date valid_from "SCD2"
-        date valid_to "SCD2"
+        date valid_from PK "SCD2, first day"
+        date valid_to "SCD2, last day, null = still valid"
         boolean is_current "SCD2"
     }
 
@@ -145,13 +149,15 @@ erDiagram
         tinyint day_of_week "0 = Sunday"
         string day_name
         boolean is_weekend "Fri or Sat"
-        boolean is_holiday
+        boolean is_holiday "null = not known"
         string holiday_name
         date week_start "Sunday"
         tinyint month
         smallint year
     }
 ```
+
+The diagram shows the star. Gold also keeps daily snapshots (`snapshot_route`, `snapshot_stop`) and the quality gate's results (`gate_result`, `gate_unmatched`), described below.
 
 Planned for the real-time phase (not built yet): `fct_observed_stop_visit` (stop visits inferred from SIRI GPS data) and `fct_stop_visit_performance` (planned joined to observed, with `delay_seconds` and a `status` of on_time / late / skipped / trip_not_run).
 
@@ -165,7 +171,7 @@ Planned for the real-time phase (not built yet): `fct_observed_stop_visit` (stop
 For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach stop 12345, its 7th stop, at 07:52."*
 
 - **Natural key:** `(service_date, trip_id, stop_sequence)`
-- **Size:** about 4.7M rows on a weekday, 2.4M on Friday, 0.8M on Saturday
+- **Size:** about 4.7M rows on a weekday, 2.4M on Friday, 0.8M on Saturday (an older estimate, to be measured in stage 4)
 - **Partitioning:** by `service_date`, so a daily rerun overwrites exactly one partition
 
 | Column | Meaning |
@@ -173,15 +179,29 @@ For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach s
 | `service_date` | Operating day (Israel local). |
 | `trip_id` | The trip. Changes with every feed, so it identifies a trip only within one service date. Kept on the fact as a *degenerate dimension*: an identifier with no dimension table of its own. |
 | `stop_sequence` | Position of the stop within the trip (1, 2, 3…). Needed because a circular route can visit the same stop twice. |
-| `route_key` | The route this trip runs, pointing to the `dim_route` version valid on `service_date`. |
-| `stop_key` | The stop, pointing to the `dim_stop` version valid on `service_date`. |
+| `route_id` | The route this trip runs. Joins the `dim_route` version valid on `service_date`. |
+| `stop_id` | The stop. Joins the `dim_stop` version valid on `service_date`. |
+| `line_id`, `operator_id` | The route's line and operator that day, so grouping needs no join. Null if the route is unmatched. |
+| `stop_lat`, `stop_lon` | The stop's location that day, for matching GPS positions. Null if the stop is unmatched. |
 | `trip_headsign` | Destination text on the vehicle's sign. |
-| `trip_start_time` | Planned departure from the trip's first stop. **Together with `route_id`, this is how real-time data is matched to planned trips.** |
-| `planned_arrival` / `planned_departure` | Planned times at this stop, converted from GTFS `HH:MM:SS` offsets to real timestamps. |
+| `trip_start_time` | Planned departure from the trip's first stop. **Together with `route_id`, this is how real-time data is matched to planned trips.** Null if it can't be known because of a rejected row. |
+| `planned_arrival` / `planned_departure` | Planned times at this stop, converted from GTFS `HH:MM:SS` offsets (from noon minus 12 hours, Israel time) to real timestamps. **Lateness is measured against `planned_arrival`.** |
 | `boarding_allowed` / `alighting_allowed` | Whether passengers may get on / off here. The last stop of a trip allows no boarding, so a bus not stopping there isn't a "skip". |
 | `dist_from_trip_start_m` | Meters along the route from the first stop. Helps match GPS points to stops. |
-| `is_first_stop` / `is_last_stop` | Convenience flags. |
-| `feed_date` | Which daily feed produced the row. |
+| `is_first_stop` / `is_last_stop` | Convenience flags. Null if they can't be known because of a rejected row. |
+| `feed_date` | Which daily feed produced the row. Always equal to `service_date`. |
+| `_loaded_at` | When the day was staged. |
+
+A fact joins a dimension on its ID and date. The condition below is for `dim_route`; `dim_stop` is the same with `stop_id`:
+
+```sql
+LEFT JOIN dim_route r
+  ON  f.route_id = r.route_id
+  AND f.service_date >= r.valid_from
+  AND (r.valid_to IS NULL OR f.service_date <= r.valid_to)
+```
+
+Each fact matches at most one row per dimension. Up to 0.1% of a day's visits may match none, so use a left join. A shared function, `planned_visits`, does this (see [`stage-4-gold.md`](stage-4-gold.md)).
 
 ### `dim_route`: what runs
 
@@ -189,16 +209,15 @@ For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach s
 
 | Column | Meaning |
 |---|---|
-| `route_key` | Surrogate key, one per version of the route. |
-| `route_id` | GTFS route ID. Stable across feeds. |
+| `route_id` | GTFS route ID. Stable across feeds. Key together with `valid_from`. |
 | `route_direction` | `1` / `2` = the two directions of the line, `3` = circular. |
 | `route_variant` | Which version of the line: `0` or `#` = base, other values = short-turns, detours, extensions. |
 | `line_id` | Line license number (*makat*). **Group by this to analyse a line.** Empty for trains. |
 | `line_public_number` | Number on the bus. Display only: not unique across the country. |
 | `operator_id`, `operator_name` | Operator currently running the route. |
-| `mode` | `bus`, `train`, `light_rail`, `cable_car`, `shared_taxi`, `on_demand`. |
+| `mode` | Always `bus` while the scope is buses only. Other values (`train`, `light_rail`, `cable_car`, `shared_taxi`, `on_demand`) are for later. |
 | `origin_name`, `origin_city`, `destination_name`, `destination_city` | First and last stop of the route, parsed from GTFS `route_long_name`. |
-| `valid_from`, `valid_to`, `is_current` | SCD2 bookkeeping (see below). |
+| `valid_from`, `valid_to`, `is_current` | First and last built day of this version, both inclusive. `valid_to` is null and `is_current` true while the version is in the newest built day. Recomputed from all snapshots on every run. |
 
 ### `dim_stop`: where vehicles stop
 
@@ -206,19 +225,26 @@ For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach s
 
 | Column | Meaning |
 |---|---|
-| `stop_key` | Surrogate key, one per version of the stop. |
-| `stop_id` | GTFS stop ID. Stable across feeds. |
+| `stop_id` | GTFS stop ID. Stable across feeds. Key together with `valid_from`. |
 | `stop_public_code` | Number on the stop sign. |
 | `stop_name` | Usually "street / cross-street". |
 | `street`, `city` | Parsed from GTFS `stop_desc`. |
 | `lat`, `lon` | Location. Used later to check whether a GPS trace passed the stop. |
 | `station_id`, `station_name` | The station this stop is part of. Empty for street stops. |
 | `platform`, `floor` | Position inside the station, parsed from `stop_desc`. |
-| `valid_from`, `valid_to`, `is_current` | SCD2 bookkeeping (see below). |
+| `valid_from`, `valid_to`, `is_current` | First and last built day of this version, both inclusive. `valid_to` is null and `is_current` true while the version is in the newest built day. Recomputed from all snapshots on every run. |
 
 ### `dim_date`: calendar context
 
-**One row = one calendar day.** Holds `day_of_week` (0 = Sunday), `is_weekend` (Friday/Saturday), `is_holiday` and `holiday_name`, `week_start`, `month` and `year`, so queries like "Sundays only" or "excluding holidays" need no date arithmetic.
+**One row = one calendar day.** Holds `day_of_week` (0 = Sunday), `is_weekend` (Friday/Saturday), `is_holiday` and `holiday_name`, `week_start`, `month` and `year`, so queries like "Sundays only" or "excluding holidays" need no date arithmetic. `is_holiday` includes holiday eves, and is null for dates the holiday list doesn't cover yet.
+
+### `snapshot_route`, `snapshot_stop`: each day's routes and stops
+
+**One row = one route (or stop) in one day's feed**, partitioned by `feed_date`, kept forever. Columns: the dimension's columns without `valid_from`, `valid_to` and `is_current`, plus `feed_date` and `_loaded_at`. The dimensions are computed from these tables.
+
+### `gate_result`, `gate_unmatched`: how each day was checked
+
+Partitioned by `service_date`. `gate_result` has one row per completely published day: counts, unmatched visits by reason, and whether the row count was unusual for the weekday. **A date with no row isn't (completely) published, which doesn't mean no buses ran.** `gate_unmatched` has one row per reason and missing ID, with the number of visits. Columns are in [`stage-4-gold.md`](stage-4-gold.md).
 
 ---
 
@@ -227,8 +253,10 @@ For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach s
 - **Star, not a normalized store.** Analysts query one fact table and a few small dimensions with simple joins. Column storage (Parquet) compresses the repeated values, which makes the denormalized fact affordable.
 - **Line attributes live on `dim_route` (no `dim_line`).** A separate line table would turn the star into a snowflake for only three columns. Grouping by `line_id` gives the line-level view.
 - **Stations are attributes, not rows.** Vehicles only stop at stops, so the fact only ever references stops. Station membership is a property of a stop.
-- **Planned facts are immutable.** Real-time observations go into a separate fact table instead of updating planned rows. Reruns are idempotent, and the plan is never changed after the fact.
-- **SCD type 2 dimensions.** When a route changes operator or a stop moves, the old version is closed (`valid_to`) and a new one added (51 stops moved within 25 days). Each fact points to the version valid on its service date, so past days are analysed as they really were.
+- **Planned facts hold only the plan.** Real-time observations go into a separate fact table instead of updating planned rows. A day is only ever rewritten whole, by rebuilding it from its own zip, and a rerun with the same code gives the same rows.
+- **SCD type 2 dimensions.** When a route changes operator or a stop moves, the old version is closed (`valid_to`) and a new one added (51 stops moved within 25 days). A fact joins by ID and date to the version valid on its service date, so past days are analysed as they really were.
+- **No surrogate keys.** The dimensions are recomputed from daily snapshots, so days can be built in any order and no fact is rewritten when periods change. The price is a date-range join.
+- **Slightly wide fact.** Line, operator and stop location are on the fact, for grouping and GPS matching without a join.
 - **Partition by `service_date`.** Each daily run writes exactly one partition, and queries filtered by date read only what they need.
 
 ## Appendix: mapping to the raw GTFS fields
@@ -239,9 +267,10 @@ For example: *"On 2026-11-03, the 07:30 trip of route 9690 is planned to reach s
 | `line_id`, `route_direction`, `route_variant` | `routes.route_desc` split on `-` (e.g. `11337-1-0`) |
 | `line_public_number` | `routes.route_short_name` |
 | `origin_*`, `destination_*` | `routes.route_long_name` (`origin-city<->destination-city-<dir><variant>`) |
-| `mode` | `routes.route_type`: 3 bus, 2 train, 0 light rail, 5 Carmelit / cable car, 8 shared taxi, 715 on-demand |
+| `mode` | `routes.route_type`: 3 bus (the only one loaded), 2 train, 0 light rail, 5 Carmelit / cable car, 8 shared taxi, 715 on-demand |
 | `stop_public_code` | `stops.stop_code` |
 | `street`, `city`, `platform`, `floor` | `stops.stop_desc` (`רחוב: … עיר: … רציף: … קומה: …`) |
-| `station_id` | `stops.parent_station` |
+| `station_id`, `station_name` | `stops.parent_station`, and `stop_name` of that station's own row |
+| `lat`, `lon` (`stop_lat`, `stop_lon` on the fact) | `stops.stop_lat`, `stops.stop_lon` |
 | `boarding_allowed` / `alighting_allowed` | `stop_times.pickup_type = 0` / `stop_times.drop_off_type = 0` |
 | `dist_from_trip_start_m` | `stop_times.shape_dist_traveled` |

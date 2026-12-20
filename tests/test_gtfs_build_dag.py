@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 
 from transit.bronze import TABLES, resolve_feed_date
-from transit.lakehouse import SOURCES
+from transit.lakehouse import GOLD_STEPS, SOURCES
 
 
 def test_resolve_feed_date_from_event():
@@ -47,7 +47,7 @@ def test_dag_shape(tmp_path, monkeypatch):
     dag = bag.dags["gtfs_build"]
     assert dag.max_active_runs == 1
     assert dag.catchup is False
-    assert {"gtfs", "bronze", "silver"} <= set(dag.tags)
+    assert {"gtfs", "bronze", "silver", "gold"} <= set(dag.tags)
     bronze = {t.task_id: t for t in dag.tasks if t.task_id.startswith("bronze_")}
     assert set(bronze) == {f"bronze_{t}" for t in TABLES}
     assert dag.get_task("feed_date").retries == 0
@@ -64,4 +64,15 @@ def test_dag_shape(tmp_path, monkeypatch):
         assert task.retries == 2
         assert task.execution_timeout == timedelta(hours=1)
         assert task.upstream_task_ids == {"feed_date"} | {f"bronze_{s}" for s in SOURCES[name.removeprefix("silver_")]}
-        assert task.downstream_task_ids == set()
+        assert task.downstream_task_ids
+        assert all(d.startswith("gold_") for d in task.downstream_task_ids)
+    gold = {t.task_id: t for t in dag.tasks if t.task_id.startswith("gold_")}
+    assert set(gold) == {f"gold_{s}" for s in GOLD_STEPS}
+    for name, task in gold.items():
+        assert task.pool == "spark"
+        assert task.retries == 2
+        assert task.retry_delay == timedelta(minutes=10)
+        assert task.execution_timeout == timedelta(hours=1)
+        assert task.upstream_task_ids == {"feed_date"} | set(GOLD_STEPS[name.removeprefix("gold_")])
+        assert not task.depends_on_past
+    assert dag.get_task("gold_publish_fact").downstream_task_ids == set()

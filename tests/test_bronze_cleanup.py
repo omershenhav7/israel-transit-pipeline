@@ -65,3 +65,15 @@ def test_cleanup_on_new_table_does_nothing(spark, tmp_path):
     load_table(spark, csv, "stops", TODAY, key(TODAY), path, datetime(2026, 11, 15, 6))
     assert cleanup(spark, path, TODAY, TODAY) == []
     assert remaining(spark, path) == [TODAY]
+
+
+def test_cleanup_with_another_date_column(spark, tmp_path):
+    path = str(tmp_path / "fact")
+    rows = [(date(2026, 11, 1), 1), (date(2026, 11, 14), 2)]
+    (
+        spark.createDataFrame(rows, "service_date date, n int")
+        .write.format("delta").partitionBy("service_date").save(path)
+    )
+    assert cleanup(spark, path, TODAY, TODAY, "service_date") == [date(2026, 11, 1)]
+    left = spark.read.format("delta").load(path).select("service_date").collect()
+    assert [r["service_date"] for r in left] == [date(2026, 11, 14)]
