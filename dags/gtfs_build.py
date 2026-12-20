@@ -1,4 +1,4 @@
-"""Build the bronze, then the silver, tables from a landed GTFS zip: one spark-submit job per table, one at a time."""
+"""Build the bronze, silver, then gold tables from a landed GTFS zip: one spark-submit job per table or gold step, one at a time."""
 import shlex
 from datetime import timedelta
 
@@ -7,11 +7,12 @@ from airflow.sdk import Param, dag, task
 
 from transit.assets import GTFS_LANDING
 from transit.bronze import TABLES, resolve_feed_date
-from transit.lakehouse import SOURCES  # not transit.silver: that imports pyspark
+from transit.lakehouse import GOLD_STEPS, SOURCES  # not transit.silver or transit.gold: they import pyspark
 
 LOCAL_TZ = "Asia/Jerusalem"
 BRONZE_JOB = "/opt/airflow/src/transit/jobs/bronze.py"
 SILVER_JOB = "/opt/airflow/src/transit/jobs/silver.py"
+GOLD_JOB = "/opt/airflow/src/transit/jobs/gold.py"
 
 
 def _event_extras(triggering_asset_events) -> list[dict]:
@@ -35,7 +36,7 @@ def _event_extras(triggering_asset_events) -> list[dict]:
         )
     },
     default_args={"retries": 2, "retry_delay": timedelta(minutes=10)},
-    tags=["gtfs", "bronze", "silver"],
+    tags=["gtfs", "bronze", "silver", "gold"],
 )
 def gtfs_build():
     @task(retries=0)
@@ -58,6 +59,7 @@ def gtfs_build():
 
         bronze[table] = build_table(day)
 
+    tasks = {}
     for table, sources in SOURCES.items():
 
         @task.bash(
@@ -69,9 +71,25 @@ def gtfs_build():
 
             return shlex.join(spark_submit_command(SILVER_JOB, "--table", table, "--feed-date", day))
 
-        silver = build_silver(day)
+        tasks[f"silver_{table}"] = build_silver(day)
         for source in sources:
-            bronze[source] >> silver
+            bronze[source] >> tasks[f"silver_{table}"]
+
+    # Gold: one step at a time, never depending on an earlier run (a failed day doesn't block).
+    for step, upstream in GOLD_STEPS.items():
+
+        @task.bash(
+            task_id=f"gold_{step}", pool="spark", retries=2, retry_delay=timedelta(minutes=10),
+            execution_timeout=timedelta(hours=1),
+        )
+        def gold_step(day: str, step: str = step) -> str:
+            from transit.spark import spark_submit_command  # not at parse time: it imports pyspark
+
+            return shlex.join(spark_submit_command(GOLD_JOB, "--step", step, "--feed-date", day))
+
+        tasks[f"gold_{step}"] = gold_step(day)
+        for task_id in upstream:
+            tasks[task_id] >> tasks[f"gold_{step}"]
 
 
 gtfs_build()

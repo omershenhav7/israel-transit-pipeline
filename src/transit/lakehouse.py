@@ -1,4 +1,4 @@
-"""Lakehouse helpers shared by the bronze and silver layers. Imports no pyspark, so the DAG can use it."""
+"""Lakehouse helpers shared by the bronze, silver and gold layers. Imports no pyspark, so the DAG can use it."""
 
 from datetime import date, timedelta
 
@@ -12,6 +12,15 @@ SOURCES: dict[str, tuple[str, ...]] = {
     "stops": ("stops", "stop_times", "trips", "routes"),
     "operators": ("agency", "routes"),
     "calendar": ("calendar", "trips", "routes"),
+}
+
+# Each gold step and the task IDs it waits for in gtfs_build (besides feed_date).
+GOLD_STEPS: dict[str, tuple[str, ...]] = {
+    "stage_dims": ("silver_routes", "silver_operators", "silver_stops"),
+    "stage_fact": ("gold_stage_dims", "silver_stop_times", "silver_trips", "silver_calendar"),
+    "gate": ("gold_stage_fact",),
+    "publish_dims": ("gold_gate",),
+    "publish_fact": ("gold_publish_dims",),
 }
 
 
