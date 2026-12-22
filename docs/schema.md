@@ -47,10 +47,10 @@ flowchart LR
 
 | Term | Definition | Example | Source in GTFS |
 |---|---|---|---|
-| **Stop** | A physical point where vehicles stop and passengers board: a pole, a shelter, or a platform. **Every stop visit happens at a stop.** | Stop `38831`: "Bar Lev school / Ben Yehuda", Kfar Saba | `stops.txt` rows with `location_type = 0` |
+| **Stop** | A physical point where vehicles stop and passengers board: a pole, a shelter, or a platform. **Every stop visit happens at a stop, or at a station itself (below).** | Stop `38831`: "Bar Lev school / Ben Yehuda", Kfar Saba | `stops.txt` rows with `location_type = 0` |
 | **Stop ID** | Internal GTFS identifier of a stop. Stable across daily feeds. | `1` | `stops.stop_id` |
 | **Stop public code** | The number printed on the stop sign, which riders type into apps. Also stable. | `38831` | `stops.stop_code` |
-| **Station** | A complex that groups several stops under one name: a central bus station, a train station, a terminal. **Vehicles never stop at a station itself, only at the stops (platforms) inside it.** Most street stops belong to no station. | Jerusalem Central Bus Station contains, among others, stop `4170` (platform 15, floor 3) | `stops.txt` rows with `location_type = 1`, linked through `parent_station` |
+| **Station** | A complex that groups several stops under one name: a central bus station, a train station, a terminal. **Vehicles usually stop at the stops (platforms) inside it, but some trips list only the station itself** (54 stations, about 8,100 of 4.45M visits on 2026-12-22). Most street stops belong to no station. | Jerusalem Central Bus Station contains, among others, stop `4170` (platform 15, floor 3) | `stops.txt` rows with `location_type = 1`, linked through `parent_station` |
 
 ```mermaid
 flowchart LR
@@ -221,7 +221,7 @@ Each fact matches at most one row per dimension. Up to 0.1% of a day's visits ma
 
 ### `dim_stop`: where vehicles stop
 
-**One row = one version of one stop.** Stations are not rows here: a stop inside a station carries the station's ID and name as attributes.
+**One row = one version of one stop.** Stations are rows too, because some trips stop at the station itself. A stop inside a station carries the station's ID and name, and a station carries its own, so `stop_id = station_id` marks a station. Many stations have no visits of their own: to count stops served, count them in the fact.
 
 | Column | Meaning |
 |---|---|
@@ -230,7 +230,7 @@ Each fact matches at most one row per dimension. Up to 0.1% of a day's visits ma
 | `stop_name` | Usually "street / cross-street". |
 | `street`, `city` | Parsed from GTFS `stop_desc`. |
 | `lat`, `lon` | Location. Used later to check whether a GPS trace passed the stop. |
-| `station_id`, `station_name` | The station this stop is part of. Empty for street stops. |
+| `station_id`, `station_name` | The station this stop is part of. A station's own ID and name for a station. Empty for street stops. |
 | `platform`, `floor` | Position inside the station, parsed from `stop_desc`. |
 | `valid_from`, `valid_to`, `is_current` | First and last built day of this version, both inclusive. `valid_to` is null and `is_current` true while the version is in the newest built day. Recomputed from all snapshots on every run. |
 
@@ -252,7 +252,7 @@ Partitioned by `service_date`. `gate_result` has one row per completely publishe
 
 - **Star, not a normalized store.** Analysts query one fact table and a few small dimensions with simple joins. Column storage (Parquet) compresses the repeated values, which makes the denormalized fact affordable.
 - **Line attributes live on `dim_route` (no `dim_line`).** A separate line table would turn the star into a snowflake for only three columns. Grouping by `line_id` gives the line-level view.
-- **Stations are attributes, not rows.** Vehicles only stop at stops, so the fact only ever references stops. Station membership is a property of a stop.
+- **Stations are rows of `dim_stop`, and also attributes of their stops.** The feed has visits at stations themselves, so without the rows those visits would have no name or location. Each station is in its own station, so grouping by `station_id` covers its platforms and itself.
 - **Planned facts hold only the plan.** Real-time observations go into a separate fact table instead of updating planned rows. A day is only ever rewritten whole, by rebuilding it from its own zip, and a rerun with the same code gives the same rows.
 - **SCD type 2 dimensions.** When a route changes operator or a stop moves, the old version is closed (`valid_to`) and a new one added (51 stops moved within 25 days). A fact joins by ID and date to the version valid on its service date, so past days are analysed as they really were.
 - **No surrogate keys.** The dimensions are recomputed from daily snapshots, so days can be built in any order and no fact is rewritten when periods change. The price is a date-range join.
@@ -270,7 +270,7 @@ Partitioned by `service_date`. `gate_result` has one row per completely publishe
 | `mode` | `routes.route_type`: 3 bus (the only one loaded), 2 train, 0 light rail, 5 Carmelit / cable car, 8 shared taxi, 715 on-demand |
 | `stop_public_code` | `stops.stop_code` |
 | `street`, `city`, `platform`, `floor` | `stops.stop_desc` (`רחוב: … עיר: … רציף: … קומה: …`) |
-| `station_id`, `station_name` | `stops.parent_station`, and `stop_name` of that station's own row |
+| `station_id`, `station_name` | `stops.parent_station`, and `stop_name` of that station's own row. For a station (`location_type = 1`), its own `stop_id` and `stop_name` |
 | `lat`, `lon` (`stop_lat`, `stop_lon` on the fact) | `stops.stop_lat`, `stops.stop_lon` |
 | `boarding_allowed` / `alighting_allowed` | `stop_times.pickup_type = 0` / `stop_times.drop_off_type = 0` |
 | `dist_from_trip_start_m` | `stop_times.shape_dist_traveled` |

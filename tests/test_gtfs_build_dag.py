@@ -70,7 +70,7 @@ def test_dag_shape(tmp_path, monkeypatch):
     assert set(gold) == {f"gold_{s}" for s in GOLD_STEPS}
     for name, task in gold.items():
         assert task.pool == "spark"
-        assert task.retries == 2
+        assert task.retries == (0 if name == "gold_gate" else 2)
         assert task.retry_delay == timedelta(minutes=10)
         assert task.execution_timeout == timedelta(hours=1)
         assert task.upstream_task_ids == {"feed_date"} | set(GOLD_STEPS[name.removeprefix("gold_")])

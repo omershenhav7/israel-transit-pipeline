@@ -89,7 +89,7 @@ Table dim_stop {
   city                string    [note: 'Parsed from stop_desc.']
   lat                 double    [note: 'Latitude (WGS84). A change creates a new version: 51 stops moved within 25 days.']
   lon                 double    [note: 'Longitude (WGS84).']
-  station_id          string    [note: 'The station (central bus station, train station, terminal) this stop is part of. NULL for street stops. From parent_station.']
+  station_id          string    [note: 'The station (central bus station, train station, terminal) this stop is part of. A station has its own stop_id here. NULL for street stops. From parent_station.']
   station_name        string
   platform            string    [note: 'Platform number inside the station, parsed from stop_desc.']
   floor               string    [note: 'Floor inside the station, parsed from stop_desc.']
@@ -98,8 +98,8 @@ Table dim_stop {
   is_current          boolean   [not null]
 
   Note: '''
-  GRAIN: one row = one version of one stop: a physical point where vehicles stop (pole, shelter, platform).
-  Stations are NOT rows: vehicles never stop at a station itself, only at the stops inside it, so station is an attribute of a stop.
+  GRAIN: one row = one version of one stop: a physical point where vehicles stop (pole, shelter, platform), or a station.
+  Stations are rows because some trips stop at the station itself. stop_id = station_id marks a station.
   New version when any column but stop_id changes.
   '''
 
@@ -167,7 +167,7 @@ Table snapshot_stop {
   floor               string
   _loaded_at          timestamp [not null]
 
-  Note: 'GRAIN: one stop in the feed of one day. Stations are not rows. dim_stop is computed from this.'
+  Note: 'GRAIN: one stop or station in the feed of one day. dim_stop is computed from this.'
 
   indexes {
     (feed_date, stop_id) [pk]

@@ -24,12 +24,19 @@ def snapshot_route(
 
 
 def snapshot_stop(stops: DataFrame, day: date, staged_at: datetime) -> DataFrame:
-    """D's stops (location_type 0) with the name of their station, null if there is none."""
-    stations = stops.filter(F.col("location_type") == 1).select(
+    """D's stops and stations with the name of their station, null if there is none.
+
+    Stations are rows because some trips stop at the station itself. A station is in its own
+    station, so grouping by station_id covers those visits too.
+    """
+    is_station = F.col("location_type") == 1
+    stations = stops.filter(is_station).select(
         F.col("stop_id").alias("station_id"), F.col("stop_name").alias("station_name")
     )
     return (
-        stops.filter(F.col("location_type") == 0)
+        stops.withColumn(
+            "station_id", F.when(is_station, F.col("stop_id")).otherwise(F.col("station_id"))
+        )
         .join(stations, "station_id", "left")
         .select(
             "stop_id", "stop_public_code", "stop_name", "street", "city", "lat", "lon",

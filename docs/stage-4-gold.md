@@ -167,16 +167,16 @@ D's routes and stops exactly as silver has them, with names joined in. Columns (
 
 | `snapshot_stop` | Type | From silver |
 |---|---|---|
-| `stop_id` | string | `stops` with `location_type` 0 |
+| `stop_id` | string | `stops`, both stops and stations |
 | `stop_public_code`, `stop_name`, `street`, `city` | string | `stops` |
 | `lat`, `lon` | double | `stops` |
-| `station_id` | string | `stops` |
+| `station_id` | string | `stops`; for a station (`location_type` 1), its own `stop_id` |
 | `station_name` | string | `stop_name` of the `stops` row with `location_type` 1 whose `stop_id` is this `station_id`. Left join, null if missing. |
 | `platform`, `floor` | string | `stops` |
 | `feed_date` | date | D, the partition column |
 | `_loaded_at` | timestamp | when the day was staged |
 
-Stations aren't rows here. `route_color` isn't kept. Each day is one small file per table.
+Stations are rows, with themselves as their station. The design first left them out, assuming buses only stop at the platforms inside. The first real builds (2026-12-21 and 22) failed the gate on it: about 8,100 visits a day (0.18%) are at 54 stations themselves. `route_color` isn't kept. Each day is one small file per table.
 
 Changing the snapshot's columns later means rebuilding every day from its zip, since the dimensions read all of them.
 
@@ -304,7 +304,7 @@ It runs on staged rows, before anything in gold changes. The day fails if any of
 | `calendar_missing` | the trip's `service_id` isn't in silver `calendar`, so its days aren't known | dropped | `service_id` |
 | `route_missing` | the route isn't in D's snapshot | kept, `line_id` and `operator_id` null | `route_id` |
 | `operator_missing` | the route is there but has no `operator_name` | kept | `operator_id` |
-| `stop_missing` | the stop isn't in D's snapshot: rejected, absent, or a station | kept, `stop_lat` and `stop_lon` null | `stop_id` |
+| `stop_missing` | the stop isn't in D's snapshot: rejected or absent | kept, `stop_lat` and `stop_lon` null | `stop_id` |
 
 - A missing station only leaves `station_name` null. It isn't unmatched, because the visit's stop is known.
 - A trip with a calendar row that doesn't run on D is just not part of D.
@@ -324,7 +324,7 @@ Above any limit, the gate still writes its results to staging, so the reason can
 
 ## Airflow
 
-In `gtfs_build`, five more `@task.bash` tasks in the `spark` pool, with the same retries and timeout as silver:
+In `gtfs_build`, five more `@task.bash` tasks in the `spark` pool, with the same retries and timeout as silver, except that `gold_gate` isn't retried: the same rows give the same answer. (A passing fault, like a lost S3 connection, then needs the task cleared by hand.)
 
 | Task | Waits for |
 |---|---|
@@ -379,7 +379,7 @@ Fact
 - A built day never has more rows than silver stop times, whatever the dimensions hold.
 
 Snapshots and dimensions
-- A station is not a row; its name is on its stops. A missing station gives a null name. A missing operator gives a null name.
+- A station is a row, in its own station, and its name is on its stops. A visit at a station is matched and gets its location. A missing station gives a null name. A missing operator gives a null name.
 - A, B, A gives three rows. Null to null is not a change. Each tracked column alone makes a new version, including a small move of `lat`.
 - Missed day with equal sides, and with different sides. An ID missing from a built day, then back.
 - Days built in a shuffled order give the same dimensions as in date order.

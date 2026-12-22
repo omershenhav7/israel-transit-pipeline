@@ -118,13 +118,6 @@ _REASONS = {
         [s_stop_time(trip_id="T2", stop_id="NOSTOP")],
         {"trips": [s_trip(), s_trip(trip_id="T2")]},
     ),
-    "station": (
-        "stop_missing", "ST1", True, [s_stop_time(trip_id="T2", stop_id="ST1")],
-        {
-            "trips": [s_trip(), s_trip(trip_id="T2")],
-            "stops": [s_stop(), s_stop(stop_id="ST1", location_type=1)],
-        },
-    ),
     "trip_missing": (
         "trip_missing", "NOTRIP", False, [s_stop_time(trip_id="NOTRIP")], {},
     ),
@@ -163,6 +156,21 @@ def test_two_problems_count_once(spark, tmp_path):
     assert result["route_missing"] == 1 and result["stop_missing"] == 0
     assert result["unmatched_share"] == 1 / 1001
     assert unmatched_rows(spark, root) == [("route_missing", "NOROUTE", 1)]
+
+
+def test_visit_at_a_station_is_matched(spark, tmp_path):
+    root = str(tmp_path)
+    stage(
+        spark, root, n=2, extra=[s_stop_time(trip_id="T2", stop_id="ST1")],
+        trips=[s_trip(), s_trip(trip_id="T2")],
+        stops=[s_stop(), s_stop(stop_id="ST1", location_type=1, lat=31.7, lon=35.2)],
+    )
+    result = run_gate(spark, root, DAY, NOW)
+    assert result["status"] == "passed" and result["stop_missing"] == 0
+    assert (result["visits"], result["stops"]) == (3, 2)
+    assert unmatched_rows(spark, root) == []
+    (visit,) = [r for r in rows_of(spark, root, STAGING, _FACT, DAY) if r["stop_id"] == "ST1"]
+    assert (visit["stop_lat"], visit["stop_lon"]) == (31.7, 35.2)
 
 
 def test_missing_station_is_not_unmatched(spark, tmp_path):
