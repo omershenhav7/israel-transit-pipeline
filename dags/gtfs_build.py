@@ -76,10 +76,12 @@ def gtfs_build():
             bronze[source] >> tasks[f"silver_{table}"]
 
     # Gold: one step at a time, never depending on an earlier run (a failed day doesn't block).
+    # The gate isn't retried: the same rows give the same answer.
     for step, upstream in GOLD_STEPS.items():
 
         @task.bash(
-            task_id=f"gold_{step}", pool="spark", retries=2, retry_delay=timedelta(minutes=10),
+            task_id=f"gold_{step}", pool="spark", retries=0 if step == "gate" else 2,
+            retry_delay=timedelta(minutes=10),
             execution_timeout=timedelta(hours=1),
         )
         def gold_step(day: str, step: str = step) -> str:

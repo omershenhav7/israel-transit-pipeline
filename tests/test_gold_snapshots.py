@@ -43,17 +43,21 @@ def test_missing_operator_gives_null_name(spark):
     assert row["operator_name"] is None
 
 
-def test_station_is_not_a_row(spark):
+def test_station_is_a_row_in_its_own_station(spark):
     stops = [
         s_stop(stop_id="100", station_id="900"),
         s_stop(stop_id="900", stop_name="Central Station", location_type=1),
     ]
     df = snapshot_stop(stops_df(spark, stops), DAY, NOW)
     assert df.columns == [f.name for f in SCHEMAS["snapshot_stop"]]
-    (row,) = df.collect()
-    assert row["stop_id"] == "100" and row["station_id"] == "900"
-    assert row["station_name"] == "Central Station"
-    assert row["feed_date"] == DAY and row["_loaded_at"] == NOW
+    rows = {r["stop_id"]: r for r in df.collect()}
+    assert set(rows) == {"100", "900"}
+    assert rows["100"]["stop_name"] == "Main St"
+    assert rows["900"]["stop_name"] == "Central Station"
+    assert (rows["900"]["lat"], rows["900"]["lon"]) == (32.8, 35.0)
+    for row in rows.values():  # so grouping by station covers visits at the station itself
+        assert row["station_id"] == "900" and row["station_name"] == "Central Station"
+        assert row["feed_date"] == DAY and row["_loaded_at"] == NOW
 
 
 def test_missing_station_gives_null_name(spark):
