@@ -68,6 +68,30 @@ def test_build_names_the_table_on_a_bad_file(spark, tmp_path):
                            table_path=str(tmp_path / "agency"))
 
 
+def test_build_joins_a_stop_row_split_by_line_breaks(spark, tmp_path, capsys):
+    rows = [
+        ["1", "100", "Central", "", "32.0", "34.8", "0", "", "5"],
+        ["51902", "2694", "קריית בגין\r\nקריית בגין", "", "31.79", "35.23", "0", "", "2694"],
+    ]
+    zip_path = make_zip(tmp_path / "gtfs.zip", {"stops.txt": feed_text("stops", rows)})
+    table_path = str(tmp_path / "stops")
+
+    n = build_bronze_table(spark, FakeS3(zip_path), BUCKET, "stops", DAY, DAY, table_path=table_path)
+
+    assert n == 2
+    names = {r["stop_id"]: r["stop_name"] for r in spark.read.format("delta").load(table_path).collect()}
+    assert names == {"1": "Central", "51902": "קריית בגין קריית בגין"}
+    assert "51902" in capsys.readouterr().out
+
+
+def test_split_rows_of_other_files_still_fail(spark, tmp_path):
+    rows = [["1", "A\r\nA", "http://a", "Asia/Jerusalem", "he", "", ""]]
+    zip_path = make_zip(tmp_path / "gtfs.zip", {"agency.txt": feed_text("agency", rows)})
+    with pytest.raises(BronzeLoadError, match="bronze agency"):
+        build_bronze_table(spark, FakeS3(zip_path), BUCKET, "agency", DAY, DAY,
+                           table_path=str(tmp_path / "agency"))
+
+
 def test_other_client_errors_are_not_hidden(spark, tmp_path):
     s3 = FakeS3(error=ClientError({"Error": {"Code": "403"}}, "HeadObject"))
     with pytest.raises(ClientError):

@@ -1,7 +1,9 @@
 import pytest
 
 from conftest import feed_text, make_zip
-from transit.bronze import BronzeLoadError, check_header, count_rows, extract_table
+from transit.bronze import (
+    BronzeLoadError, check_header, count_rows, extract_table, join_split_rows,
+)
 
 STOP_ROW = ["1", "100", "Central", "", "32.0", "34.8", "0", "", "5"]
 
@@ -67,3 +69,63 @@ def test_duplicate_column_fails(tmp_path):
     p.write_bytes(text.encode("utf-8"))
     with pytest.raises(BronzeLoadError, match="duplicated"):
         check_header(p, "stops")
+
+
+def write_stops(tmp_path, *lines):
+    p = tmp_path / "stops.txt"
+    p.write_bytes((feed_text("stops", []) + "".join(f"{line}\r\n" for line in lines)).encode("utf-8"))
+    return p
+
+
+def stops_lines(path):
+    return path.read_bytes().decode("utf-8").splitlines()[1:]
+
+
+WHOLE = ",".join(STOP_ROW)
+
+
+def test_name_split_over_two_lines_is_joined(tmp_path):
+    # stops.txt of 2026-11-28
+    p = write_stops(
+        tmp_path, WHOLE, "51902,2694,קריית בגין", "קריית בגין,רחוב: א,31.79,35.23,0,,2694", WHOLE
+    )
+    assert join_split_rows(p, "stops") == ["51902"]
+    assert stops_lines(p) == [
+        WHOLE, "51902,2694,קריית בגין קריית בגין,רחוב: א,31.79,35.23,0,,2694", WHOLE,
+    ]
+    assert count_rows(p) == 3
+
+
+def test_name_split_over_four_lines_is_joined(tmp_path):
+    # stops.txt of 2026-11-28
+    p = write_stops(
+        tmp_path, "35135,6158,גבעת", "גבעת", "גבעת", ",רחוב: א,31.79,35.23,0,,6158", WHOLE
+    )
+    assert join_split_rows(p, "stops") == ["35135"]
+    assert stops_lines(p) == ["35135,6158,גבעת גבעת גבעת ,רחוב: א,31.79,35.23,0,,6158", WHOLE]
+
+
+def test_file_without_split_rows_is_unchanged(tmp_path):
+    p = tmp_path / "stops.txt"
+    p.write_bytes((feed_text("stops", [STOP_ROW, STOP_ROW], bom=True) + "\r\n").encode("utf-8"))
+    before = p.read_bytes()
+    assert join_split_rows(p, "stops") == []
+    assert p.read_bytes() == before
+
+
+def test_row_missing_a_field_does_not_swallow_the_next(tmp_path):
+    p = write_stops(tmp_path, ",".join(STOP_ROW[:-1]), WHOLE)
+    with pytest.raises(BronzeLoadError, match="line 2"):
+        join_split_rows(p, "stops")
+
+
+def test_row_with_an_extra_field_fails_to_join(tmp_path):
+    p = write_stops(tmp_path, WHOLE + ",extra")
+    with pytest.raises(BronzeLoadError, match="line 2"):
+        join_split_rows(p, "stops")
+
+
+def test_file_ending_inside_a_row_fails(tmp_path):
+    p = write_stops(tmp_path, WHOLE, "51902,2694,קריית בגין")
+    with pytest.raises(BronzeLoadError, match="line 3"):
+        join_split_rows(p, "stops")
