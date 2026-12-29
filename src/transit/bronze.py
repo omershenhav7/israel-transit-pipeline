@@ -93,6 +93,46 @@ def check_header(csv_path: Path, table: str) -> None:
         )
 
 
+def join_split_rows(csv_path: Path, table: str) -> list[str]:
+    """Rejoin rows that line breaks inside a value split over several lines, with a space.
+
+    Rewrites the file only if it has such rows, and returns their first fields. The feed has
+    no quoting, so a row is whole when it has all its commas. Raises if joining gives too many
+    fields or the file ends inside a row: that row is malformed, not split.
+    """
+    commas = len(TABLES[table]) - 1
+    out: list[str] = []
+    joined: list[str] = []
+    parts: list[str] = []  # the lines of the row being read
+    start = 0
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        for number, line in enumerate(f, 1):
+            text = line.rstrip("\r\n")
+            if not text:
+                continue
+            if not parts:
+                start = number
+            parts.append(text)
+            found = sum(part.count(",") for part in parts)
+            if found < commas:
+                continue
+            if found > commas:
+                raise BronzeLoadError(
+                    f"{table}.txt line {start}: {found + 1} fields up to line {number},"
+                    f" expected {commas + 1}"
+                )
+            if len(parts) > 1:
+                joined.append(parts[0].split(",", 1)[0])
+            out.append(" ".join(parts))
+            parts = []
+    if parts:
+        raise BronzeLoadError(f"{table}.txt line {start}: the file ends inside this row")
+    if joined:
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
+            f.writelines(f"{row}\r\n" for row in out)
+    return joined
+
+
 def count_rows(csv_path: Path) -> int:
     """Non-empty lines minus the header."""
     with open(csv_path, encoding="utf-8-sig", newline="") as f:
@@ -175,6 +215,10 @@ def build_bronze_table(
         try:
             csv_path = extract_table(zip_path, table, Path(tmp))
             check_header(csv_path, table)
+            if table == "stops":  # the only file seen with line breaks inside values
+                joined = join_split_rows(csv_path, table)
+                if joined:
+                    print(f"bronze stops {feed_date}: joined split rows of stops {', '.join(joined)}")
             written = load_table(
                 spark, csv_path, table, feed_date, key, table_path,
                 datetime.now(ZoneInfo("Asia/Jerusalem")),

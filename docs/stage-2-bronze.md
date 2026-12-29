@@ -73,6 +73,7 @@ It can also be run by hand, without Airflow, to rebuild or debug a day.
    | `trips` | `route_id, service_id, trip_id, trip_headsign, direction_id, shape_id, wheelchair_accessible` |
 
    Check these against a current feed before relying on them. Changing `TABLES` later means deleting that bronze table and rebuilding it from landing, because the existing Delta table keeps the old columns.
+   **Rejoin split rows, in `stops` only.** On 2026-11-28 and 29 the feed had line breaks inside the names of two stops, so one row came as 2 or 4 lines. Lines are joined with a space until the row has all its fields, and the stop IDs are logged. A row with too many fields after joining, or a file that ends inside a row, still fails the load. The name is kept as sent, so it can come out repeated ("קריית בגין קריית בגין").
 4. **Read with Spark** from the local file:
    - `header=true`, and every column read as string (no schema inference)
    - quote handling off (`quote` set to `\u0000`), so values with bare quotes like `קק"ל` stay as they are. Checked on the Oct 9 feed: no field in the six files starts with a quote. The only quotes are inside values, in 11,133 `trips` headsigns.
@@ -81,7 +82,7 @@ It can also be run by hand, without Airflow, to rebuild or debug a day.
    - lines end in CRLF in every file, and Spark's default line handling copes with that. A test checks that the last column has no trailing `\r`.
 5. **Add** `feed_date`, `_source_file` and `_loaded_at`.
 6. **Write** to the Delta table with `replaceWhere feed_date = '<date>'`, so a rebuild replaces only that day and running it twice gives the same result. The first write creates the table.
-7. **Check the row count:** the rows written for that `feed_date` must equal the file's non-empty lines minus the header. A mismatch fails the task.
+7. **Check the row count:** the rows written for that `feed_date` must equal the file's non-empty lines (after rejoining split rows) minus the header. A mismatch fails the task.
 8. **Clean up** (*my call* on the details):
    - Delete partitions with `feed_date` more than 7 days before **today in Israel**, except the day just loaded. Counting from today, not from the loaded day, means rebuilding an old day never removes newer ones. A hand-rebuilt old day then stays until the next daily load removes it.
    - Run `VACUUM` with Delta's default 7-day retention. Files of a deleted partition are physically removed about 7 days after the delete, so bronze holds up to about two weeks of files on S3. Going lower means turning off Delta's retention safety check, which isn't worth it for a few hundred MB.
